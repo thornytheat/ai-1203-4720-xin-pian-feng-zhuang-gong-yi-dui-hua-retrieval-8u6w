@@ -7,6 +7,7 @@ from collections import OrderedDict
 from typing import Any, Sequence
 
 from factory_sop_rag.ecn_document_ledger.contracts import ClauseRecord
+from factory_sop_rag.ecn_invalidation_gate.cache_backend import SharedPolicyCacheBackend
 from factory_sop_rag.ecn_invalidation_gate.contracts import (
     CacheLookupResult,
     InvalidatedCitationItem,
@@ -72,6 +73,7 @@ class EcnInvalidationGateService:
         max_entries: int = 256,
         ttl_seconds: int = 3600,
         stage_dependencies: dict[str, Sequence[str]] | None = None,
+        cache_backend: SharedPolicyCacheBackend | None = None,
     ) -> None:
         self.code_version = code_version.strip()
         self.max_entries = max(8, int(max_entries))
@@ -81,7 +83,12 @@ class EcnInvalidationGateService:
             for stage, deps in (stage_dependencies or DEFAULT_PIPELINE_DAG).items()
         }
         self.stage_order: tuple[str, ...] = tuple(validate_pipeline_dag(self.stage_dependencies))
-        self._cache_slots: OrderedDict[str, tuple[PipelineCacheKey, SearchResult, float]] = OrderedDict()
+        if cache_backend is None:
+            self._cache_slots: OrderedDict[str, tuple[PipelineCacheKey, SearchResult, float]] = OrderedDict()
+            self._shared_backend: SharedPolicyCacheBackend | None = None
+        else:
+            self._shared_backend = cache_backend
+            self._cache_slots = cache_backend.slots
 
     def update_pipeline_dag(self, stage_dependencies: dict[str, Sequence[str]]) -> tuple[str, ...]:
         order = validate_pipeline_dag(stage_dependencies)
@@ -158,13 +165,20 @@ class EcnInvalidationGateService:
     ) -> CacheLookupResult:
         current_ts = time.time() if now_ts is None else now_ts
         slot = self._slot_id(engineer_id, fab_line, cache_key.query_fingerprint)
-        entry = self._cache_slots.get(slot)
+        entry = (
+            self._shared_backend.get(slot)
+            if self._shared_backend is not None
+            else self._cache_slots.get(slot)
+        )
         if entry is None:
             return CacheLookupResult(cache_status="MISS", cache_key=cache_key)
 
         stored_key, stored_result, stored_ts = entry
         if (current_ts - stored_ts) > self.ttl_seconds:
-            self._cache_slots.pop(slot, None)
+            if self._shared_backend is not None:
+                self._shared_backend.pop(slot)
+            else:
+                self._cache_slots.pop(slot, None)
             return CacheLookupResult(
                 cache_status="INVALIDATED_TTL",
                 cache_key=cache_key,
@@ -173,14 +187,20 @@ class EcnInvalidationGateService:
 
         if stored_key.composite_digest != cache_key.composite_digest:
             reasons = self._diff_cache_keys(stored_key, cache_key)
-            self._cache_slots.pop(slot, None)
+            if self._shared_backend is not None:
+                self._shared_backend.pop(slot)
+            else:
+                self._cache_slots.pop(slot, None)
             return CacheLookupResult(
                 cache_status="INVALIDATED_STALE",
                 cache_key=cache_key,
                 invalidation_reasons=tuple(reasons or ["composite_digest_changed"]),
             )
 
-        self._cache_slots.move_to_end(slot)
+        if self._shared_backend is not None:
+            self._shared_backend.move_to_end(slot)
+        else:
+            self._cache_slots.move_to_end(slot)
         return CacheLookupResult(
             cache_status="HIT",
             cache_key=cache_key,
@@ -197,6 +217,9 @@ class EcnInvalidationGateService:
     ) -> None:
         current_ts = time.time() if now_ts is None else now_ts
         slot = self._slot_id(engineer_id, fab_line, cache_key.query_fingerprint)
+        if self._shared_backend is not None:
+            self._shared_backend.put(slot, (cache_key, result, current_ts))
+            return
         self._cache_slots[slot] = (cache_key, result, current_ts)
         self._cache_slots.move_to_end(slot)
         while len(self._cache_slots) > self.max_entries:

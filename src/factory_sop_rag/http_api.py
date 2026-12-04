@@ -15,9 +15,14 @@ from factory_sop_rag.fab_clearance_matrix import (
 )
 from factory_sop_rag.fab_qa_audit_store import StaleAuditRevisionError
 from factory_sop_rag.orchestrator import FactorySopRagOrchestrator
+from factory_sop_rag.policy_release_registry import (
+    PolicyReleaseNotFoundError,
+    PolicyValidationError,
+    RollbackTargetError,
+)
 
 ROUTE_CATALOG: list[dict[str, str]] = [
-    {"method": "GET", "path": "/healthz", "summary": "服务健康检查与当前 ECN/权限世代摘要"},
+    {"method": "GET", "path": "/healthz", "summary": "服务健康检查与当前 ECN/权限/策略世代摘要"},
     {"method": "GET", "path": "/routes", "summary": "返回全部公开 HTTP 路由目录"},
     {"method": "GET", "path": "/api/v1/clearances", "summary": "查询当前产线保密权限与冲突记录"},
     {"method": "POST", "path": "/api/v1/clearances/import", "summary": "批量导入权限矩阵并归因重复键冲突"},
@@ -26,8 +31,12 @@ ROUTE_CATALOG: list[dict[str, str]] = [
     {"method": "POST", "path": "/api/v1/ecn/activate", "summary": "激活新 ECN、检测依赖环并作废旧版 SOP"},
     {"method": "POST", "path": "/api/v1/query", "summary": "执行多轮封装工艺对话检索与 ECN 失效重检"},
     {"method": "GET", "path": "/api/v1/invalidation/check", "summary": "按 session_id 检查历史会话引用是否受 ECN 失效"},
-    {"method": "GET", "path": "/api/v1/audit/records", "summary": "查询已落盘的 SQLite WAL 问答审计记录"},
+    {"method": "GET", "path": "/api/v1/audit/records", "summary": "查询已落盘的 SQLite WAL 问答审计记录（含策略版本）"},
     {"method": "POST", "path": "/api/v1/audit/export", "summary": "原子导出问答审计台账 JSON 快照"},
+    {"method": "GET", "path": "/api/v1/policy/releases", "summary": "查询成套召回/校准策略版本清单、生效指针与发布事件"},
+    {"method": "POST", "path": "/api/v1/policy/publish", "summary": "校验并成套发布新召回+校准策略，失败保留上一版"},
+    {"method": "POST", "path": "/api/v1/policy/activate", "summary": "激活指定策略版本（新接查询即刻绑定）"},
+    {"method": "POST", "path": "/api/v1/policy/rollback", "summary": "撤回当前策略，新接查询回退上一版且审计可追溯"},
 ]
 
 
@@ -97,6 +106,8 @@ class FactorySopRagRequestHandler(BaseHTTPRequestHandler):
                         "ecns": [item.to_dict() for item in orch.ledger_service.list_ecns()],
                     },
                 )
+            elif path == "/api/v1/policy/releases":
+                self._send_json(HTTPStatus.OK, orch.list_policy_releases())
             elif path == "/api/v1/invalidation/check":
                 session_id = (query.get("session_id") or [""])[0].strip()
                 if not session_id:
@@ -161,6 +172,44 @@ class FactorySopRagRequestHandler(BaseHTTPRequestHandler):
                     session_id=payload.get("session_id"),
                 )
                 self._send_json(HTTPStatus.OK, receipt.to_dict())
+            elif path == "/api/v1/policy/publish":
+                retrieval_config = payload.get("retrieval_config")
+                calibration_config = payload.get("calibration_config")
+                if not isinstance(retrieval_config, dict) or not isinstance(
+                    calibration_config, dict
+                ):
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {
+                            "error": "bad_request",
+                            "detail": "retrieval_config 与 calibration_config 必须同时提供为对象",
+                        },
+                    )
+                    return
+                outcome = orch.publish_policy_release(
+                    retrieval_config=retrieval_config,
+                    calibration_config=calibration_config,
+                    policy_version=payload.get("policy_version"),
+                    release_note=str(payload.get("release_note", "")),
+                    created_by=str(payload.get("created_by", "SHIFT-LEAD")),
+                    activate=bool(payload.get("activate", True)),
+                )
+                self._send_json(HTTPStatus.OK, outcome)
+            elif path == "/api/v1/policy/activate":
+                policy_version = str(payload.get("policy_version", "")).strip()
+                if not policy_version:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "bad_request", "detail": "policy_version is required"},
+                    )
+                    return
+                result = orch.activate_policy_release(policy_version)
+                self._send_json(HTTPStatus.OK, result.to_dict())
+            elif path == "/api/v1/policy/rollback":
+                result = orch.rollback_policy_release(
+                    reason=str(payload.get("reason", ""))
+                )
+                self._send_json(HTTPStatus.OK, result.to_dict())
             else:
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found", "path": path})
         except (DependencyCycleError, PipelineCycleError) as err:
@@ -172,6 +221,30 @@ class FactorySopRagRequestHandler(BaseHTTPRequestHandler):
             self._send_json(
                 HTTPStatus.CONFLICT,
                 {"error": "stale_version_conflict", "detail": str(err)},
+            )
+        except PolicyValidationError as err:
+            # A rejected publish must leave the previous active version intact.
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {
+                    "error": "policy_validation_rejected",
+                    "detail": err.reason,
+                    "field_path": err.field_path,
+                },
+            )
+        except PolicyReleaseNotFoundError as err:
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {"error": "policy_release_not_found", "detail": str(err)},
+            )
+        except RollbackTargetError as err:
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {
+                    "error": "policy_rollback_conflict",
+                    "detail": err.reason,
+                    "policy_version": err.policy_version,
+                },
             )
         except (KeyError, ValueError, json.JSONDecodeError) as err:
             self._send_json(

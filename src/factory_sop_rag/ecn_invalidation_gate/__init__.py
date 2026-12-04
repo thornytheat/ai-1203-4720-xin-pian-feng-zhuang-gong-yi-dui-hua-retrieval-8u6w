@@ -1,3 +1,4 @@
+from factory_sop_rag.ecn_invalidation_gate.cache_backend import SharedPolicyCacheBackend
 from factory_sop_rag.ecn_invalidation_gate.contracts import (
     CacheLookupResult,
     InvalidatedCitationItem,
@@ -20,6 +21,7 @@ __all__ = [
     "PipelineCacheKey",
     "PipelineCycleError",
     "SessionCitationRef",
+    "SharedPolicyCacheBackend",
     "compute_config_hash",
     "validate_pipeline_dag",
 ]

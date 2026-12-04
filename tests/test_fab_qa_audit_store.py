@@ -177,6 +177,61 @@ class TestFabQaAuditStore(unittest.TestCase):
         with self.assertRaises(KeyError):
             self.store.append_review_note("AUD-NOT-EXIST", "note", expected_revision=1)
 
+    def test_legacy_schema_without_policy_columns_migrates(self) -> None:
+        """A ledger created before joint policy versioning auto-migrates and stays readable."""
+        import sqlite3
+
+        legacy_path = Path(self.temp_dir.name) / "legacy_audit.sqlite3"
+        conn = sqlite3.connect(str(legacy_path))
+        conn.execute(
+            """
+            CREATE TABLE qa_audit_ledger (
+                audit_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, engineer_id TEXT NOT NULL,
+                fab_line TEXT NOT NULL, clearance_level TEXT NOT NULL, clearance_version INTEGER NOT NULL,
+                ecn_epoch_digest TEXT NOT NULL, cache_key_digest TEXT NOT NULL, cache_status TEXT NOT NULL,
+                original_utterance TEXT NOT NULL, rewritten_query TEXT NOT NULL, answer_status TEXT NOT NULL,
+                calibrated_confidence REAL NOT NULL, energy_score REAL NOT NULL,
+                cited_clauses_json TEXT NOT NULL, invalidated_clause_ids_json TEXT NOT NULL,
+                abstain_reason TEXT NOT NULL, review_note TEXT NOT NULL DEFAULT '',
+                revision INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO qa_audit_ledger VALUES (
+                'AUD-LEGACY-1', 'S-LEGACY', 'ENG-WB-101', 'LINE-WB02', 'L3_PROCESS_CONFIDENTIAL', 2,
+                'ecn-old', 'digest-old', 'MISS', '旧问题', '旧改写', 'ANSWERED', 0.8, -1.0,
+                '[]', '[]', '', '', 1, '2026-12-01T00:00:00Z'
+            )
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        migrated = FabQaAuditStoreService(legacy_path)
+        legacy_record = migrated.get_record("AUD-LEGACY-1")
+        self.assertIsNotNone(legacy_record)
+        assert legacy_record is not None
+        # Old rows expose empty policy columns rather than failing.
+        self.assertEqual(legacy_record.policy_version, "")
+        self.assertEqual(legacy_record.policy_digest, "")
+        # New writes on the migrated ledger carry full policy versioning.
+        new_record = migrated.record_turn(
+            session_id="S-NEW",
+            clearance=self.clearance,
+            ecn_epoch_digest="ecn-new",
+            cache_lookup=self.cache_lookup,
+            original_utterance="新问题",
+            rewritten_query="新改写",
+            answer=self.answer,
+            policy_version="POL-V2",
+            policy_digest="digest-v2",
+            policy_config_hash="cfg-v2",
+        )
+        self.assertEqual(new_record.policy_version, "POL-V2")
+        self.assertEqual(migrated.get_record(new_record.audit_id).policy_digest, "digest-v2")
+
 
 if __name__ == "__main__":
     unittest.main()

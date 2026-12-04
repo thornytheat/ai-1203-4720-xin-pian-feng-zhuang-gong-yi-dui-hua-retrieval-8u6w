@@ -16,15 +16,16 @@
 | M5 | `ecn_invalidation_gate` | ECN 生效时即时检测并作废旧会话引用触发重检、多阶段检索缓存 DAG 环校验与复合版本键自动失效 | `src/factory_sop_rag/ecn_invalidation_gate/contracts.py`, `src/factory_sop_rag/ecn_invalidation_gate/service.py` | `tests/test_ecn_invalidation_gate.py` |
 | M6 | `step_citation_composer` | 按准备检查/参数核定/异常处置/复测放行合成带现行 ECN 条款锚点的分步回答、温度缩放 ECE 校准与 OOD/越权拒识 | `src/factory_sop_rag/step_citation_composer/contracts.py`, `src/factory_sop_rag/step_citation_composer/service.py` | `tests/test_step_citation_composer.py` |
 | M7 | `fab_qa_audit_store` | 绑定产线权限版本与现行 ECN 世代的 SQLite WAL 问答审计台账、乐观锁复核备注修订与原子 JSON 快照导出 | `src/factory_sop_rag/fab_qa_audit_store/contracts.py`, `src/factory_sop_rag/fab_qa_audit_store/service.py` | `tests/test_fab_qa_audit_store.py` |
+| M8 | `policy_release_registry` | 召回+校准策略成套不可变版本注册表（SQLite WAL 持久化）、严格前置校验、激活/撤回指针裁定与发布事件链；查询入口固化 `PolicyExecutionBinding`，跨版本共享缓存按复合键报 `INVALIDATED_STALE`，审计逐行落 `policy_version/policy_digest/policy_config_hash` | `src/factory_sop_rag/policy_release_registry/contracts.py`, `src/factory_sop_rag/policy_release_registry/service.py`, `src/factory_sop_rag/ecn_invalidation_gate/cache_backend.py` | `tests/test_policy_release_registry.py`, `tests/test_policy_versioned_qa.py` |
 
 ## 依赖拓扑（严格 DAG）
 
-- 基础层（无跨子包依赖）：`fab_clearance_matrix`（M1）、`ecn_document_ledger`（M2）、`shift_dialog_rewriter`（M3）
+- 基础层（无跨子包依赖）：`fab_clearance_matrix`（M1）、`ecn_document_ledger`（M2）、`shift_dialog_rewriter`（M3）、`policy_release_registry`（M8，仅依赖标准库与本包契约）
 - 检索层：`sop_chunk_searcher`（M4）仅依赖 M1/M2/M3 公开契约
 - 失效门禁层：`ecn_invalidation_gate`（M5）仅依赖 M2/M4 公开契约
 - 合成校准层：`step_citation_composer`（M6）仅依赖 M3/M4/M5 公开契约
 - 审计层：`fab_qa_audit_store`（M7）仅依赖 M1/M2/M5/M6 公开契约
-- 顶层编排与接口：`orchestrator.py`、`http_api.py`、`cli.py` 经子包公开门面串联全链路
+- 顶层编排与接口：`orchestrator.py`、`http_api.py`、`cli.py` 经子包公开门面串联全链路，并由 M8 在查询入口裁决与固化策略版本
 
 ## 工程陷阱与验证映射
 
@@ -38,3 +39,4 @@
 | TRAP-50 | 异构多路召回原始分直接相加导致单路垄断与头部曝光位置偏置 | 采用 RRF 与分位秩融合保证单路常数缩放不变性，叠加历史曝光位次 IPS 逆倾向加权纠偏 | `src/factory_sop_rag/sop_chunk_searcher/service.py` | `tests/test_sop_chunk_searcher.py::TestSopChunkSearcher::test_trap_50_scale_invariant_rrf_and_ips_debias` |
 | TRAP-54 | 多阶段特征/检索缓存存在环依赖或改配置/新 ECN 后静默复用陈旧缓存 | 强制执行阶段 DAG 环校验，并以 `code_version + config_hash + clearance_epoch + ecn_epoch_digest + upstream_digest + query_fingerprint` 驱动缓存失效 | `src/factory_sop_rag/ecn_invalidation_gate/service.py` | `tests/test_ecn_invalidation_gate.py::TestEcnInvalidationGate::test_trap_54_dag_cycle_and_config_cache_invalidation` |
 | TRAP-44 | 未校准 Logits 盲目放行高置信回答与 OOD/越权提问误判 | 温度缩放拟合降低 ECE，结合自由能分数、领域词覆盖比例与权限阻断门限触发显式拒识 | `src/factory_sop_rag/step_citation_composer/service.py` | `tests/test_step_citation_composer.py::TestStepCitationComposer::test_trap_44_temperature_ece_and_ood_abstention` |
+| TRAP-58 | 换版与问答并发时，做到一半的查询混用新旧召回/校准参数，或换版失败污染在线版本、撤回后审计无法对账 | M8 将召回+校准固化为不可变成套版本并持久化生效指针；查询入口一次性绑定 `PolicyExecutionBinding`（含该版本专属 searcher/gate/composer 实例），在途查询持绑定直到发档；发布先校验后切指针，失败保留上一版；撤回仅移动指针，审计逐行落策略版本/摘要/配置哈希，跨版本共享缓存按复合键返回 `INVALIDATED_STALE` | `src/factory_sop_rag/policy_release_registry/service.py`, `src/factory_sop_rag/orchestrator.py` | `tests/test_policy_versioned_qa.py::TestPolicyVersionedQueryLifecycle::test_inflight_query_keeps_bound_version_during_concurrent_switch` |

@@ -85,6 +85,10 @@ class RuntimeSettings:
     def audit_db_path(self) -> Path:
         return self.data_dir / "fab_qa_audit.sqlite3"
 
+    @property
+    def policy_registry_db_path(self) -> Path:
+        return self.data_dir / "policy_release_registry.sqlite3"
+
     def combined_policy_payload(self) -> dict[str, Any]:
         return {
             "retrieval": self.retrieval_policy.to_hashable_dict(),

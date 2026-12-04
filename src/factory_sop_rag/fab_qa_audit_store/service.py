@@ -66,11 +66,37 @@ class FabQaAuditStoreService:
                     abstain_reason TEXT NOT NULL,
                     review_note TEXT NOT NULL DEFAULT '',
                     revision INTEGER NOT NULL DEFAULT 1,
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL,
+                    policy_version TEXT NOT NULL DEFAULT '',
+                    policy_digest TEXT NOT NULL DEFAULT '',
+                    policy_config_hash TEXT NOT NULL DEFAULT ''
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_qa_audit_session
                 ON qa_audit_ledger (session_id, created_at);
+                """
+            )
+            # Migrate ledgers created before joint policy versioning.
+            existing_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(qa_audit_ledger)").fetchall()
+            }
+            if "policy_version" not in existing_columns:
+                conn.execute(
+                    "ALTER TABLE qa_audit_ledger ADD COLUMN policy_version TEXT NOT NULL DEFAULT ''"
+                )
+            if "policy_digest" not in existing_columns:
+                conn.execute(
+                    "ALTER TABLE qa_audit_ledger ADD COLUMN policy_digest TEXT NOT NULL DEFAULT ''"
+                )
+            if "policy_config_hash" not in existing_columns:
+                conn.execute(
+                    "ALTER TABLE qa_audit_ledger ADD COLUMN policy_config_hash TEXT NOT NULL DEFAULT ''"
+                )
+            # Created after migration so legacy ledgers already expose the column.
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_qa_audit_policy
+                ON qa_audit_ledger (policy_version, created_at)
                 """
             )
 
@@ -84,6 +110,9 @@ class FabQaAuditStoreService:
         rewritten_query: str,
         answer: ComposedAnswer,
         invalidation: InvalidationCheckResult | None = None,
+        policy_version: str = "",
+        policy_digest: str = "",
+        policy_config_hash: str = "",
     ) -> FabQaAuditRecord:
         audit_id = f"AUD-{uuid.uuid4().hex[:12].upper()}"
         created_at = _utc_now_iso()
@@ -121,6 +150,9 @@ class FabQaAuditStoreService:
             review_note="",
             revision=1,
             created_at=created_at,
+            policy_version=policy_version.strip(),
+            policy_digest=policy_digest.strip(),
+            policy_config_hash=policy_config_hash.strip(),
         )
         with self._connect() as conn:
             conn.execute(
@@ -131,8 +163,9 @@ class FabQaAuditStoreService:
                     cache_key_digest, cache_status, original_utterance,
                     rewritten_query, answer_status, calibrated_confidence,
                     energy_score, cited_clauses_json, invalidated_clause_ids_json,
-                    abstain_reason, review_note, revision, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    abstain_reason, review_note, revision, created_at,
+                    policy_version, policy_digest, policy_config_hash
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record.audit_id,
@@ -155,6 +188,9 @@ class FabQaAuditStoreService:
                     record.review_note,
                     record.revision,
                     record.created_at,
+                    record.policy_version,
+                    record.policy_digest,
+                    record.policy_config_hash,
                 ),
             )
         return record
@@ -286,4 +322,7 @@ class FabQaAuditStoreService:
             review_note=str(row["review_note"]),
             revision=int(row["revision"]),
             created_at=str(row["created_at"]),
+            policy_version=str(row["policy_version"]),
+            policy_digest=str(row["policy_digest"]),
+            policy_config_hash=str(row["policy_config_hash"]),
         )

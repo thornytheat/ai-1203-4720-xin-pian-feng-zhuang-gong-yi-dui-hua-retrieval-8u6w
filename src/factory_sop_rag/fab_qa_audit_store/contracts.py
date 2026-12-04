@@ -37,6 +37,9 @@ class FabQaAuditRecord:
     review_note: str = ""
     revision: int = 1
     created_at: str = ""
+    policy_version: str = ""
+    policy_digest: str = ""
+    policy_config_hash: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -60,6 +63,9 @@ class FabQaAuditRecord:
             "review_note": self.review_note,
             "revision": self.revision,
             "created_at": self.created_at,
+            "policy_version": self.policy_version,
+            "policy_digest": self.policy_digest,
+            "policy_config_hash": self.policy_config_hash,
         }
 
 

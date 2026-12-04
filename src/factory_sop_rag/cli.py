@@ -53,6 +53,33 @@ def build_parser() -> argparse.ArgumentParser:
     export_cmd.add_argument("--output", required=True)
     export_cmd.add_argument("--session-id", default=None)
 
+    policy_list_cmd = subparsers.add_parser(
+        "policy-list", help="查询成套召回/校准策略版本清单与生效指针"
+    )
+    policy_list_cmd.add_argument("--policy-version", default=None)
+
+    policy_publish_cmd = subparsers.add_parser(
+        "policy-publish", help="校验并成套发布召回+校准策略（失败保留上一版）"
+    )
+    policy_publish_cmd.add_argument("--retrieval-config", required=True, help="检索策略 JSON 文件路径")
+    policy_publish_cmd.add_argument("--calibration-config", required=True, help="校准策略 JSON 文件路径")
+    policy_publish_cmd.add_argument("--policy-version", default=None)
+    policy_publish_cmd.add_argument("--release-note", default="")
+    policy_publish_cmd.add_argument("--created-by", default="SHIFT-LEAD")
+    policy_publish_cmd.add_argument(
+        "--no-activate", action="store_true", help="仅入库待生效，不立即切换生效指针"
+    )
+
+    policy_activate_cmd = subparsers.add_parser(
+        "policy-activate", help="激活指定策略版本（新接查询即刻绑定）"
+    )
+    policy_activate_cmd.add_argument("--policy-version", required=True)
+
+    policy_rollback_cmd = subparsers.add_parser(
+        "policy-rollback", help="撤回当前策略，新接查询回退上一版"
+    )
+    policy_rollback_cmd.add_argument("--reason", default="")
+
     serve_cmd = subparsers.add_parser("serve", help="启动纯标准库 HTTP API 服务")
     serve_cmd.add_argument("--host", default="0.0.0.0")
     serve_cmd.add_argument("--port", type=int, default=8000)
@@ -153,6 +180,48 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "export-audit":
         receipt = orch.export_audit_snapshot(args.output, session_id=args.session_id)
         _print_json(receipt.to_dict())
+        return 0
+
+    if args.command == "policy-list":
+        snapshot = orch.list_policy_releases()
+        if args.policy_version:
+            events = orch.policy_registry.list_events(args.policy_version)
+            snapshot = {
+                **snapshot,
+                "selected_release": orch.policy_registry.require_release(
+                    args.policy_version
+                ).to_dict(),
+                "selected_events": [item.to_dict() for item in events],
+            }
+        _print_json(snapshot)
+        return 0
+
+    if args.command == "policy-publish":
+        retrieval_config = json.loads(
+            Path(args.retrieval_config).read_text(encoding="utf-8")
+        )
+        calibration_config = json.loads(
+            Path(args.calibration_config).read_text(encoding="utf-8")
+        )
+        outcome = orch.publish_policy_release(
+            retrieval_config=retrieval_config,
+            calibration_config=calibration_config,
+            policy_version=args.policy_version,
+            release_note=args.release_note,
+            created_by=args.created_by,
+            activate=not args.no_activate,
+        )
+        _print_json(outcome)
+        return 0
+
+    if args.command == "policy-activate":
+        result = orch.activate_policy_release(args.policy_version)
+        _print_json(result.to_dict())
+        return 0
+
+    if args.command == "policy-rollback":
+        result = orch.rollback_policy_release(reason=args.reason)
+        _print_json(result.to_dict())
         return 0
 
     if args.command == "serve":

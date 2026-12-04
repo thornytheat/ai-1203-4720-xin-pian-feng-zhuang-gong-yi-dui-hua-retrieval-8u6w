@@ -36,9 +36,20 @@ PYTHONPATH=src python3 -m factory_sop_rag --data-dir ./runtime_data apply-pendin
 # 运行脏数据全流程核验（重复键冲突归因、乐观锁拒旧、ECN 依赖环拦截、越权/OOD 拒识）
 PYTHONPATH=src python3 -m factory_sop_rag --data-dir ./runtime_data_dirty demo-dirty
 
-# 原子导出问答审计台账 JSON
+# 原子导出问答审计台账 JSON（每条审计含 policy_version/policy_digest/policy_config_hash）
 PYTHONPATH=src python3 -m factory_sop_rag --data-dir ./runtime_data export-audit \
   --output ./runtime_data/exports/shift_audit.json
+
+# 成套发布新召回+校准策略（失败保留上一版；首启自动生成 POL-BASELINE-0001 基线）
+PYTHONPATH=src python3 -m factory_sop_rag --data-dir ./runtime_data policy-publish \
+  --retrieval-config ./configs/retrieval_policy.json \
+  --calibration-config ./configs/calibration_policy.json \
+  --policy-version POL-20261204-01 --release-note "交班成套换版"
+
+# 查询策略版本清单与发布事件链 / 激活指定版本 / 撤回回上一版
+PYTHONPATH=src python3 -m factory_sop_rag --data-dir ./runtime_data policy-list
+PYTHONPATH=src python3 -m factory_sop_rag --data-dir ./runtime_data policy-activate --policy-version POL-20261204-01
+PYTHONPATH=src python3 -m factory_sop_rag --data-dir ./runtime_data policy-rollback --reason "线上召回异常撤回"
 ```
 
 ### 3. 启动标准库 HTTP API 服务
@@ -49,12 +60,16 @@ PYTHONPATH=src python3 -m factory_sop_rag --data-dir ./runtime_data serve \
 ```
 
 服务启动后可访问：
-- `GET /healthz`：查看运行状态、当前 ECN 世代摘要与台账计数
+- `GET /healthz`：查看运行状态、当前策略版本/摘要、ECN 世代摘要与台账计数
 - `GET /routes`：查看完整 HTTP 路由清单
-- `POST /api/v1/query`：提交多轮工艺异常排查问答请求
+- `POST /api/v1/query`：提交多轮工艺异常排查问答请求（响应含 `policy_binding`，审计与召回/校准同版）
 - `POST /api/v1/ecn/activate`：生效新 ECN 并作废旧版作业指导书
 - `GET /api/v1/invalidation/check?session_id=...`：检测指定会话历史引用是否失效
 - `POST /api/v1/audit/export`：原子导出问答审计台账快照
+- `GET /api/v1/policy/releases`：查询成套策略版本清单、生效指针与发布事件链
+- `POST /api/v1/policy/publish`：校验并成套发布召回+校准策略（校验失败 400 且保留上一版）
+- `POST /api/v1/policy/activate`：激活指定策略版本，新接查询即刻绑定
+- `POST /api/v1/policy/rollback`：撤回当前策略，新接查询回退上一版、历史审计仍可查
 
 ### 4. 容器部署（`compose.yaml`）
 
